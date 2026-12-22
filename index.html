@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Lookout Pass Tracker</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Lookout">
+<meta name="theme-color" content="#10231c"><meta name="referrer" content="no-referrer">
+<style>
+:root{--pine:#10231c;--pine2:#1b382e;--snow:#f4f7f5;--mute:#b4c6bf;--blaze:#ff5a1f;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--pine);color:var(--snow);font:16px/1.4 -apple-system,system-ui,sans-serif;overscroll-behavior:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+button{font:600 16px/1.2 inherit;font-family:inherit;color:inherit;border:0;border-radius:12px;min-height:52px;padding:0 16px;background:var(--pine2)}
+button:focus-visible{outline:3px solid var(--blaze);outline-offset:2px}
+button:disabled{opacity:.5}
+.go{background:var(--blaze);color:#1c0a02}
+[hidden]{display:none!important}
+#top{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 10px);display:flex;gap:8px;pointer-events:none}
+#top>*{pointer-events:auto;box-shadow:0 2px 10px #0006}
+.seg{flex:1;display:flex;background:var(--pine);border-radius:14px;padding:4px}
+.seg button{flex:1;min-height:46px;background:none;color:var(--mute);border-radius:10px;padding:0 4px}
+.seg button[aria-pressed=true]{background:var(--snow);color:var(--pine)}
+#more{background:var(--pine);min-height:54px}
+#note{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 74px);background:var(--pine);border-radius:12px;padding:12px 14px;box-shadow:0 2px 10px #0006}
+#note button{margin-top:10px;margin-right:8px}
+#dock{position:fixed;left:0;right:0;bottom:0;background:var(--pine);padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);display:flex;gap:12px;align-items:center}
+#info{flex:1;min-width:0}
+#where{font-size:19px;font-weight:700;line-height:1.25}
+#stats{color:var(--mute);font-variant-numeric:tabular-nums;margin-top:2px}
+#sheet{position:fixed;inset:0;background:var(--pine);overflow:auto;padding:calc(env(safe-area-inset-top) + 16px) 18px calc(env(safe-area-inset-bottom) + 24px)}
+#sheet h1{font-size:24px;margin:0;line-height:1.2}#sheet h2{font-size:18px;margin:28px 0 8px}
+#sheet p{margin:6px 0 12px;color:var(--mute);max-width:60ch}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+ul{list-style:none;padding:0;margin:10px 0 14px}li{display:flex;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid #ffffff1f}
+li span:last-child{color:var(--mute);text-align:right}li.ok span:last-child{color:#8fe0b3}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+small{color:var(--mute);display:block;margin-top:28px;font-size:13px}
+</style></head><body>
+<canvas id="cv" aria-label="Map of Lookout Pass"></canvas>
+<div id="top"><div class="seg" role="group" aria-label="Map view">
+<button id="vT" aria-pressed="true">Trail map</button><button id="vA" aria-pressed="false">Satellite</button></div>
+<button id="more">Menu</button></div>
+<div id="note" role="status" hidden></div>
+<div id="dock"><div id="info"><div id="where">Location is off</div><div id="stats">Tap Start to find yourself</div></div><button id="loc" class="go">Start</button></div>
+<div id="sheet" hidden>
+<div class="row"><h1>Lookout Pass Tracker</h1><button id="close">Close</button></div>
+<h2>Ready for no signal?</h2>
+<ul id="ready"></ul>
+<div class="btns"><button id="dl" class="go">Download for offline</button><button id="imp">Use a saved image</button></div>
+<p id="dlmsg"></p><input id="file" type="file" accept="image/*" hidden>
+<h2>Trail map accuracy</h2>
+<p>The resort's map is a painting, so your dot on it is an estimate. Satellite shows your true GPS position. If the trail map dot is off, stand still and correct it; each correction improves the area around it.</p>
+<div class="btns"><button id="fix">Correct my dot</button><button id="unfix">Remove corrections</button></div>
+<h2>My track</h2>
+<p id="trk"></p>
+<div class="btns"><button id="clear">Clear track</button><button id="demo">Play a demo run</button></div>
+<small>Tracking runs while the app is open on screen. Not for navigation or emergencies: follow posted signs, closures and ski patrol. Lookout Ski Patrol and the resort are not involved in this app. Lifts and run names © OpenStreetMap contributors. Aerial photo: USDA/USGS, taken before the Eagle Peak runs were finished. Trail map © Lookout Pass, downloaded from skilookout.com for your own use.</small>
+</div>
+<script src="calibration.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), cv=$('cv'), cx=cv.getContext('2d');
+const SITE='https://skilookout.com', PAGE=SITE+'/wp-json/wp/v2/pages?slug=trail-map&_fields=modified,content';
+const KNOWN=SITE+'/wp-content/uploads/2025/08/back-of-map-scaled.jpg';   // map the calibration was made on
+const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+const CHECK_MS=6*3600e3;
+const store={get(k,d){try{const v=localStorage.getItem('lp_'+k);return v===null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem('lp_'+k,JSON.stringify(v))}catch{}},del(k){try{localStorage.removeItem('lp_'+k)}catch{}}};
+
+/* ---------- geography ---------- */
+const R=6378137, AB=[-12885231.059,-12878329.251,6013705.756,6018306.961]; // aerial extent, Web Mercator
+const toAerial=(la,lo)=>[(lo*111319.49079327358-AB[0])/(AB[1]-AB[0]),(AB[3]-Math.log(Math.tan(Math.PI/4+la*Math.PI/360))*R)/(AB[3]-AB[2])];
+const km=(la,lo)=>[(lo+115.715)*75.28,(la-47.45)*111.2];
+const metres=(a,b)=>{const p=km(...a),q=km(...b);return Math.hypot(p[0]-q[0],p[1]-q[1])*1000};
+function farKm(la,lo){const r=Math.PI/180,a=Math.sin((la-47.4535)*r/2)**2+Math.cos(la*r)*Math.cos(47.4535*r)*Math.sin((lo+115.7071)*r/2)**2;return 12742*Math.asin(Math.sqrt(a))}
+const inArea=(la,lo)=>{const[x,y]=toAerial(la,lo);return x>0&&x<1&&y>0&&y<1};
+
+/* Thin-plate spline: bends GPS space onto the painted map through the control points. */
+function spline(pts){
+  const n=pts.length,N=n+3,P=pts.map(p=>km(p[1],p[2])),U=r=>r>1e-12?r*Math.log(r):0;
+  const M=Array.from({length:N},()=>new Float64Array(N+2));
+  for(let i=0;i<n;i++){for(let j=0;j<n;j++)M[i][j]=U((P[i][0]-P[j][0])**2+(P[i][1]-P[j][1])**2)+(i===j?.02:0);
+    [1,P[i][0],P[i][1]].forEach((v,k)=>{M[i][n+k]=v;M[n+k][i]=v});M[i][N]=pts[i][3];M[i][N+1]=pts[i][4]}
+  for(let c=0;c<N;c++){let b=c;for(let r=c+1;r<N;r++)if(Math.abs(M[r][c])>Math.abs(M[b][c]))b=r;[M[c],M[b]]=[M[b],M[c]];
+    for(let r=0;r<N;r++)if(r!==c){const f=M[r][c]/M[c][c];if(f)for(let k=c;k<N+2;k++)M[r][k]-=f*M[c][k]}}
+  const w=M.map((r,i)=>[r[N]/r[i],r[N+1]/r[i]]);
+  return(la,lo)=>{const[x,y]=km(la,lo);let u=w[n][0]+w[n+1][0]*x+w[n+2][0]*y,v=w[n][1]+w[n+1][1]*x+w[n+2][1]*y;
+    for(let i=0;i<n;i++){const k=U((x-P[i][0])**2+(y-P[i][1])**2);u+=w[i][0]*k;v+=w[i][1]*k}return[u,v]}
+}
+const INSET=[.403,.003,.985,.375];
+const inInset=(x,y)=>x>INSET[0]&&x<INSET[2]&&y>INSET[1]&&y<INSET[3];
+let fixes=store.get('fixes',[]), toMain,toInset;
+function refit(){
+  const use=(base,key)=>{const f=fixes.filter(q=>q[0]===key);return spline(base.filter(b=>!f.some(q=>metres([q[1],q[2]],[b[1],b[2]])<60)).concat(f))};
+  toMain=use(CAL.main,'main');toInset=use(CAL.inset,'inset');
+}
+refit();
+// The inset shows the back side.
+// Front-side runs, south of Huckleberry Ridge, only use the main painting.
+const onNorthSide=(la,lo)=>{if(lo<-115.7135||lo>-115.6977||la>47.4612)return false;
+  const r=lo<-115.7104?47.4551:lo<-115.7049?47.4551+(lo+115.7104)/.0055*.0017:47.4568+(lo+115.7049)/.0072*.0035;return la>=r-.0001};
+
+/* ---------- state ---------- */
+const img={trail:null,aerial:new Image()};img.aerial.onload=()=>{if(view==='aerial')fit();draw()};img.aerial.src='aerial.jpg';
+let view='trail',cam={trail:null,aerial:null},follow=false,pos=null,track=store.get('track',[]),runs=store.get('runs',null),watch=null,demo=null,fixing=null,wake=null;
+let W=0,H=0,D=1;
+const map=()=>img[view], size=()=>{const i=map();return i&&i.naturalWidth?[i.naturalWidth,i.naturalHeight]:null};
+const box=()=>({top:($('top').getBoundingClientRect().bottom||0)+6,bot:H-$('dock').offsetHeight});
+function resize(){D=Math.min(devicePixelRatio||1,3);W=innerWidth;H=innerHeight;cv.width=W*D;cv.height=H*D;clamp();draw()}
+function minS(){const s=size();return s?Math.min(W/s[0],(box().bot-box().top)/s[1]):1}
+function fit(){const s=size();if(!s)return;const b=box(),k=minS();cam[view]={k,x:(W-s[0]*k)/2,y:b.top+(b.bot-b.top-s[1]*k)/2}}
+function clamp(){const s=size();if(!s)return;if(!cam[view])return fit();const c=cam[view],b=box();c.k=Math.max(minS(),Math.min(4.5,c.k));
+  const ax=(v,sz,lo,hi)=>sz<=hi-lo?lo+(hi-lo-sz)/2:Math.min(lo+60,Math.max(hi-sz-60,v));c.x=ax(c.x,s[0]*c.k,0,W);c.y=ax(c.y,s[1]*c.k,b.top,b.bot)}
+function setView(v){view=v;$('vT').setAttribute('aria-pressed',v==='trail');$('vA').setAttribute('aria-pressed',v==='aerial');if(!cam[v])fit();if(follow)centre();notes();draw()}
+function spots(la,lo){ // image pixel positions of a coordinate in the current view
+  const s=size();if(!s)return[];
+  if(view==='aerial'){const p=toAerial(la,lo);return[[p[0]*s[0],p[1]*s[1]]]}
+  const o=[toMain(la,lo)];if(onNorthSide(la,lo))o.unshift(toInset(la,lo));return o.map(p=>[p[0]*s[0],p[1]*s[1]])}
+function centre(){if(!pos||!inArea(pos.la,pos.lo))return;const p=spots(pos.la,pos.lo)[0];if(!p)return;const b=box(),c=cam[view]||(fit(),cam[view]);
+  const want=view==='trail'?.62:.75;if(c.k<want*.75)c.k=want;c.x=W/2-p[0]*c.k;c.y=(b.top+b.bot)/2-p[1]*c.k;clamp()}
+
+/* ---------- drawing ---------- */
+let queued=false;function draw(){if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;paint()})}}
+const RUNCOL={novice:'#46d17a',easy:'#46d17a',intermediate:'#58b7ff',advanced:'#111',expert:'#111',freeride:'#111'};
+function paint(){
+  cx.setTransform(D,0,0,D,0,0);cx.fillStyle='#0b1813';cx.fillRect(0,0,W,H);
+  const s=size();if(!s)return;const c=cam[view]||(fit(),cam[view]);
+  cx.imageSmoothingQuality='high';cx.drawImage(map(),c.x,c.y,s[0]*c.k,s[1]*c.k);
+  const S=p=>[c.x+p[0]*c.k,c.y+p[1]*c.k];
+  const line=(pts,col,w,dash)=>{cx.beginPath();pts.forEach((p,i)=>i?cx.lineTo(...p):cx.moveTo(...p));cx.setLineDash(dash||[]);cx.lineWidth=w;cx.strokeStyle=col;cx.stroke();cx.setLineDash([])};
+  cx.lineJoin=cx.lineCap='round';
+  if(view==='aerial'){
+    const G=q=>S(spots(q[0],q[1])[0]),labels=[];
+    for(const r of runs||[]){const p=r.g.map(G);line(p,r.d in RUNCOL&&RUNCOL[r.d]==='#111'?'#fff':'#0009',5);line(p,RUNCOL[r.d]||'#ddd',2.5);if(r.n&&c.k>.55)labels.push([r.n,p[p.length>>1]])}
+    for(const[n,g]of Object.entries(CAL.lifts)){const p=g.map(G);line(p,'#fff',5);line(p,'#c4122f',3);labels.unshift([n,[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2]])}
+    cx.font='600 13px -apple-system,system-ui,sans-serif';cx.textAlign='center';cx.textBaseline='middle';const used=[];
+    for(const[t,p]of labels){const w=cx.measureText(t).width/2+5;if(p[0]<-w||p[0]>W+w||p[1]<0||p[1]>H||used.some(u=>Math.abs(u[0]-p[0])<u[2]+w&&Math.abs(u[1]-p[1])<20))continue;used.push([p[0],p[1],w]);
+      cx.lineWidth=4;cx.strokeStyle='#0b1813';cx.strokeText(t,p[0],p[1]);cx.fillStyle='#fff';cx.fillText(t,p[0],p[1])}
+  }
+  // breadcrumb track (null = gap)
+  let seg=[[],[]],last=null;const flush=()=>{seg.forEach(q=>{if(q.length>1){line(q,'#fffc',6);line(q,'#ff5a1f',3)}});seg=[[],[]]};
+  for(const t of track){if(!t){flush();continue}const a=spots(t[0],t[1]);if(view==='trail'&&a.length<2&&seg[1].length){const m=seg[0];flush();seg[0]=m.slice(-1)}
+    seg[0].push(S(a[a.length-1]));if(a.length>1)seg[1].push(S(a[0]))}
+  flush();
+  if(pos&&inArea(pos.la,pos.lo)){
+    const a=spots(pos.la,pos.lo);
+    a.forEach((q,i)=>{const p=S(q),e=S(spots(pos.la+Math.max(pos.acc,8)/111200,pos.lo).slice(i)[0]||q),f=S(spots(pos.la,pos.lo+Math.max(pos.acc,8)/75280).slice(i)[0]||q);
+      const r=Math.min(140,Math.max(20,Math.hypot(e[0]-p[0],e[1]-p[1]),Math.hypot(f[0]-p[0],f[1]-p[1])));
+      cx.beginPath();cx.arc(p[0],p[1],r,0,7);cx.fillStyle='#ff5a1f33';cx.fill();cx.lineWidth=1.5;cx.strokeStyle='#ff5a1f';cx.stroke();
+      if(pos.sp>1&&pos.hd!=null&&!isNaN(pos.hd)){const h=pos.hd*Math.PI/180,z=spots(pos.la+Math.cos(h)*25/111200,pos.lo+Math.sin(h)*25/75280),w=S(z[Math.min(i,z.length-1)]),an=Math.atan2(w[1]-p[1],w[0]-p[0]);
+        cx.save();cx.translate(...p);cx.rotate(an);cx.beginPath();cx.moveTo(27,0);cx.lineTo(12,-10);cx.lineTo(12,10);cx.closePath();cx.fillStyle='#ff5a1f';cx.strokeStyle='#fff';cx.lineWidth=2;cx.fill();cx.stroke();cx.restore()}
+      cx.beginPath();cx.arc(p[0],p[1],11,0,7);cx.fillStyle='#fff';cx.fill();cx.beginPath();cx.arc(p[0],p[1],8,0,7);cx.fillStyle='#ff5a1f';cx.fill()});
+  }
+  if(fixing&&fixing.p){const p=S([fixing.p[0]*s[0],fixing.p[1]*s[1]]);cx.lineWidth=5;for(const[col,w]of[['#fff',6],['#111',2.5]]){cx.strokeStyle=col;cx.lineWidth=w;cx.beginPath();cx.arc(p[0],p[1],16,0,7);cx.moveTo(p[0]-26,p[1]);cx.lineTo(p[0]+26,p[1]);cx.moveTo(p[0],p[1]-26);cx.lineTo(p[0],p[1]+26);cx.stroke()}}
+}
+
+/* ---------- gestures ---------- */
+const fingers=new Map();let moved=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.clientX,e.clientY]);if(fingers.size===1)moved=0;else moved=99});
+cv.addEventListener('pointermove',e=>{const o=fingers.get(e.pointerId);if(!o||!cam[view])return;const n=[e.clientX,e.clientY],c=cam[view];
+  if(fingers.size===1){moved+=Math.hypot(n[0]-o[0],n[1]-o[1]);if(moved>6){c.x+=n[0]-o[0];c.y+=n[1]-o[1];unfollow()}}
+  else{const q=[...fingers].find(([i])=>i!==e.pointerId)[1],d0=Math.hypot(o[0]-q[0],o[1]-q[1])||1,d1=Math.hypot(n[0]-q[0],n[1]-q[1]);zoom(d1/d0,(o[0]+q[0])/2,(o[1]+q[1])/2);c.x+=(n[0]-o[0])/2;c.y+=(n[1]-o[1])/2;unfollow()}
+  fingers.set(e.pointerId,n);clamp();draw()});
+const up=e=>{if(fingers.size===1&&moved<=6&&e.type==='pointerup')tap(e.clientX,e.clientY);fingers.delete(e.pointerId)};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();unfollow();zoom(Math.exp(-e.deltaY/400),e.clientX,e.clientY);clamp();draw()},{passive:false});
+function zoom(f,x,y){const c=cam[view],k=Math.max(minS(),Math.min(4.5,c.k*f));c.x=x-(x-c.x)*k/c.k;c.y=y-(y-c.y)*k/c.k;c.k=k}
+let lastTap=0;
+function tap(x,y){const c=cam[view],s=size();if(!s)return;
+  if(fixing){const p=[(x-c.x)/c.k/s[0],(y-c.y)/c.k/s[1]];if(p[0]>0&&p[0]<1&&p[1]>0&&p[1]<1){fixing.p=p;notes();draw()}return}
+  const t=Date.now();if(t-lastTap<320){unfollow();zoom(1.9,x,y);clamp();draw();lastTap=0}else lastTap=t}
+function unfollow(){if(follow){follow=false;button()}}
+
+/* ---------- location ---------- */
+function button(){$('loc').textContent=demo?'Stop demo':watch===null?'Start':follow?'Stop':'Center on me'}
+$('loc').onclick=()=>{
+  if(demo)return stopDemo();
+  if(watch===null)return start();
+  if(follow)return stop();
+  if(pos&&!inArea(pos.la,pos.lo))return stop();
+  follow=true;centre();button();draw()};
+function start(){
+  if(!navigator.geolocation)return say('This browser has no location access.');
+  follow=true;if(track.length&&track[track.length-1])track.push(null);
+  $('where').textContent='Finding you…';$('stats').textContent='Give GPS a clear view of the sky';
+  watch=navigator.geolocation.watchPosition(p=>{const c=p.coords;got({la:c.latitude,lo:c.longitude,acc:c.accuracy,alt:c.altitude,sp:c.speed||0,hd:c.heading,t:p.timestamp})},
+    e=>{if(e.code===1){stop();$('where').textContent='Location is blocked';$('stats').textContent='Allow location for this app in your phone settings'}
+      else if(!pos){$('where').textContent='Still looking for GPS…';$('stats').textContent='Move into the open if you can'}
+      else if(Date.now()-pos.t>30e3)$('stats').textContent='GPS signal lost. Showing your last known spot'},
+    {enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+  keepAwake();button()}
+function stop(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;follow=false;pos=null;wake&&wake.release().catch(()=>{});wake=null;$('where').textContent='Location is off';$('stats').textContent='Tap Start to find yourself';store.set('track',track);button();draw()}
+async function keepAwake(){try{wake=await navigator.wakeLock.request('screen')}catch{}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(watch!==null)keepAwake();poll(false)}else if(!demo)store.set('track',track)});
+let saved=0;
+function got(p){
+  pos=p;
+  if(!inArea(p.la,p.lo)){const mi=farKm(p.la,p.lo)*.6214;$('where').textContent=`You're ${mi<10?mi.toFixed(1):Math.round(mi)} miles from Lookout Pass`;$('stats').textContent='Your dot appears when you reach the mountain';button();draw();return}
+  const l=track[track.length-1];
+  if(p.acc<40&&(!l||metres(l,[p.la,p.lo])>8)){track.push([+p.la.toFixed(6),+p.lo.toFixed(6)]);if(track.length>12000)track=track.slice(-10000);if(!demo&&Date.now()-saved>15e3){saved=Date.now();store.set('track',track)}}
+  $('where').textContent=describe(p);
+  const b=[];if(p.alt!=null)b.push(Math.round(p.alt*3.2808).toLocaleString()+' ft');b.push(Math.round(p.sp*2.237)+' mph');b.push('±'+Math.round(p.acc*3.2808)+' ft');$('stats').textContent=b.join('  ·  ');
+  if(follow)centre();draw()}
+function toLine(p,g){const q=km(...p);let m=1e9;for(let i=1;i<g.length;i++){const a=km(...g[i-1]),b=km(...g[i]),dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((q[0]-a[0])*dx+(q[1]-a[1])*dy)/(dx*dx+dy*dy||1)));m=Math.min(m,Math.hypot(q[0]-a[0]-t*dx,q[1]-a[1]-t*dy)*1000)}return m}
+function describe(p){const me=[p.la,p.lo];let best=null;
+  for(const r of runs||[])if(r.n){const d=toLine(me,r.g);if(d<35&&(!best||d<best[1]))best=[r.n,d]}
+  for(const[n,g]of Object.entries(CAL.lifts)){if(metres(me,g[0])<45)return`At the bottom of ${n}`;if(metres(me,g[1])<45)return`At the top of ${n}`;const d=toLine(me,g);if(d<12&&(!best||d<best[1]))best=[n,d]}
+  if(best)return`Near ${best[0]}`;
+  let l=null;for(const[n,g]of Object.entries(CAL.lifts)){const d=metres(me,g[0]);if(!l||d<l[1])l=[n,d]}
+  const ft=l[1]*3.2808;return`${ft<1000?Math.round(ft/50)*50+' ft':(ft/5280).toFixed(1)+' mi'} from the bottom of ${l[0]}`}
+
+/* ---------- demo ---------- */
+$('demo').onclick=()=>{if(watch!==null)stop();$('sheet').hidden=true;const real=track;track=[];
+  const n=k=>CAL.main.find(c=>c[0]===k).slice(1,3),L=CAL.lifts['Peak 1 Quad'];
+  const path=[L[0],L[1],n('huck W'),n('prog'),n('huck tip'),L[0]];let i=0,t=0,a0=1439;follow=true;cam[view]&&(cam[view].k=0.01);
+  demo={real,id:setInterval(()=>{const a=path[i],b=path[i+1],d=metres(a,b);t+=(i?14:9)*1.6/d;if(t>=1){t=0;if(++i>=path.length-1)return stopDemo();return}
+    const la=a[0]+(b[0]-a[0])*t,lo=a[1]+(b[1]-a[1])*t;got({la,lo,acc:9,alt:null,sp:i?9:2.3,hd:Math.atan2((b[1]-a[1])*.677,b[0]-a[0])*180/Math.PI,t:Date.now()})},120)};button()};
+function stopDemo(){clearInterval(demo.id);track=demo.real;demo=null;pos=null;follow=false;$('where').textContent='Location is off';$('stats').textContent='Tap Start to find yourself';button();draw()}
+
+/* ---------- corrections ---------- */
+$('fix').onclick=()=>{$('sheet').hidden=true;
+  if(watch===null||!pos||!inArea(pos.la,pos.lo))return say('Start location while you are on the mountain, then correct your dot.');
+  if(pos.acc>25)return say('GPS is too rough right now. Wait until it reads ±80 ft or better.');
+  if(!img.trail)return say('Download the trail map first.');
+  setView('trail');unfollow();fixing={la:pos.la,lo:pos.lo,p:null};notes();draw()};
+$('unfix').onclick=()=>{if(!fixes.length)return;if(confirm('Remove all your corrections?')){fixes=[];store.set('fixes',fixes);refit();sheet();draw()}};
+$('clear').onclick=()=>{if(confirm('Clear your track?')){track=[];store.set('track',track);sheet();draw()}};
+
+/* ---------- messages ---------- */
+let msg=null,msgT;function say(t){msg=t;notes();clearTimeout(msgT);msgT=setTimeout(()=>{msg=null;notes()},6000)}
+const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+function notes(){const n=$('note');n.replaceChildren();const add=(t,...bs)=>{n.append(t);if(bs.length){const d=document.createElement('div');for(const[l,f,c]of bs){const b=document.createElement('button');b.textContent=l;b.onclick=f;if(c)b.className=c;d.append(b)}n.append(d)}n.hidden=false};n.hidden=true;
+  if(fixing)return fixing.p?add('Is this where you are standing?',['Save',()=>{const k=inInset(...fixing.p)?'inset':'main';fixes=fixes.filter(q=>q[0]!==k||metres([q[1],q[2]],[fixing.la,fixing.lo])>40);fixes.push([k,fixing.la,fixing.lo,...fixing.p]);store.set('fixes',fixes);refit();fixing=null;follow=true;centre();button();draw();say('Saved. Your dot will be closer around here.')},'go'],['Cancel',()=>{fixing=null;notes();draw()}])
+    :add('Tap the spot on the trail map where you are standing.',['Cancel',()=>{fixing=null;notes();draw()}]);
+  if(msg)return add(msg);
+  if(view==='trail'&&!img.trail)return busy?add('Downloading the trail map…'):add(standalone||!/iPhone|iPad/.test(navigator.userAgent)?'Download the resort trail map once and it stays on this phone.':'First, tap Share, then Add to Home Screen, and open the app from there. Then download the map.',['Download',()=>poll(true),'go'])}
+function sheet(){const m=store.get('map',null),li=(a,b,ok)=>{const e=document.createElement('li');if(ok)e.className='ok';for(const t of[a,b]){const s=document.createElement('span');s.textContent=t;e.append(s)}return e},day=t=>new Date(t).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+  $('ready').replaceChildren(li('App and satellite photo',shellOK?'Saved':'Not saved yet',shellOK),li('Resort trail map',img.trail?(m&&m.own?'Your image':'Saved '+(m?day(m.at):'')):'Not saved yet',!!img.trail),li('Run names on satellite',runs?`${runs.filter(r=>r.n).length} saved`:'Not saved yet',!!runs),li('Last checked skilookout.com',store.get('checked',0)?day(store.get('checked',0)):'Never'));
+  $('unfix').disabled=!fixes.length;$('unfix').textContent=fixes.length?`Remove corrections (${fixes.length})`:'Remove corrections';
+  let d=0;for(let i=1;i<track.length;i++)if(track[i]&&track[i-1])d+=metres(track[i],track[i-1]);$('trk').textContent=d?`${(d/1609.3).toFixed(1)} miles recorded, stored only on this phone.`:'Your path is drawn as you ride and stored only on this phone.';$('clear').disabled=!d}
+$('more').onclick=()=>{sheet();$('sheet').hidden=false};$('close').onclick=()=>$('sheet').hidden=true;
+$('vT').onclick=()=>setView('trail');$('vA').onclick=()=>{if(fixing){fixing=null}setView('aerial')};
+
+/* ---------- offline downloads ---------- */
+let shellOK=false,busy=false;
+const alias=n=>new URL('saved-map/'+n,location.href.split(/[?#]/)[0]).href;
+const loadImg=u=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>i.naturalWidth>=600?ok(i):no(Error('small'));i.onerror=()=>no(Error('image'));i.src=u});
+const swReady=(async()=>{if(!('serviceWorker'in navigator))return false;try{await navigator.serviceWorker.register('sw.js');await navigator.serviceWorker.ready;
+  if(!navigator.serviceWorker.controller)await new Promise(r=>{navigator.serviceWorker.addEventListener('controllerchange',r,{once:true});setTimeout(r,4000)});
+  shellOK=!!navigator.serviceWorker.controller;return shellOK}catch{return false}})();
+function showMap(i){const old=size();img.trail=i;if(view==='trail'&&!old)fit();cam.trail||(view==='trail'&&fit());clamp();notes();draw()}
+// Check the image really loads before it replaces the working copy.
+async function saveMap(resp,meta){
+  const c=await caches.open('maps');await c.put(alias('next'),resp);
+  try{const i=await loadImg(alias('next')+'?'+Date.now());await c.put(alias('current'),await c.match(alias('next')));store.set('map',{...meta,at:Date.now()});cam.trail=null;showMap(i);
+    if(Math.abs(i.naturalWidth/i.naturalHeight-2560/2304)>.02||(!meta.own&&!/back-of-map/.test(meta.url)))say('The resort has a different map now. Your dot may be off on it until you correct it. Satellite is still exact.')}
+  finally{c.delete(alias('next'))}}
+function pickMap(html){ // choose the trail map image from the page content, ignoring photos and icons
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const a=[...doc.querySelectorAll('img')].map(i=>({u:i.getAttribute('src')||'',a:i.alt||'',w:+i.getAttribute('width')||0,h:+i.getAttribute('height')||0})).filter(i=>{try{return new URL(i.u,SITE).origin===SITE}catch{return false}});
+  const sc=i=>(/map/i.test(i.u.split('/').pop())?4:0)+(/map/i.test(i.a)?2:0)+(i.w>=1200&&i.h>=900?1:0);
+  a.sort((x,y)=>sc(y)-sc(x)||y.w-x.w);return a[0]&&sc(a[0])>=2?new URL(a[0].u,SITE).href:null}
+async function poll(force){
+  if(busy||!navigator.onLine){if(force&&!navigator.onLine)done('You are offline. Try again with signal.');return}
+  if(!force&&Date.now()-store.get('checked',0)<CHECK_MS)return;
+  if(!force&&!img.trail)return; // first download is the person's choice
+  busy=true;$('dl').disabled=true;notes();if(force)$('dlmsg').textContent='Downloading…';const bad=[];
+  if(!await swReady)bad.push('offline storage is unavailable in this browser');
+  else{try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch{}
+    let url=null,mod=null;
+    try{const j=await(await fetch(PAGE,{cache:'no-store'})).json();mod=j[0].modified;url=pickMap(j[0].content.rendered);store.set('checked',Date.now())}catch{}
+    const m=store.get('map',null);
+    if(!img.trail||(url&&(!m||(!m.own&&(m.url!==url||m.mod!==mod)))||(force&&!(m&&m.own)))){
+      try{url=url||KNOWN;await saveMap(await fetch(url,{mode:'no-cors',cache:'reload',referrerPolicy:'no-referrer'}),{url,mod})}catch{bad.push('the trail map')}}
+  }
+  if(!runs||force)try{runs=await getRuns();store.set('runs',runs)}catch{if(!runs)bad.push('run names')}
+  busy=false;$('dl').disabled=false;sheet();notes();draw();
+  if(force)done(bad.length?`Couldn't get: ${bad.join(', ')}. Try again in a bit.${bad.includes('the trail map')?' You can also save the map from skilookout.com and tap Use a saved image.':''}`:'All set. This works with no signal now.')}
+function done(t){$('dlmsg').textContent=t;if($('sheet').hidden)say(t)}
+async function getRuns(){const q='[out:json][timeout:25];way["piste:type"="downhill"](47.437,-115.75,47.465,-115.688);out tags geom;';
+  for(const o of OVERPASS){const a=new AbortController(),t=setTimeout(()=>a.abort(),15000);
+    try{const r=await fetch(o+'?data='+encodeURIComponent(q),{signal:a.signal});const e=(await r.json()).elements.filter(w=>w.geometry&&w.geometry.length>1);if(e.length)return e.map(w=>({n:w.tags.name||'',d:w.tags['piste:difficulty']||'',g:w.geometry.map(p=>[p.lat,p.lon])}))}catch{}finally{clearTimeout(t)}}
+  throw Error('runs')}
+$('dl').onclick=()=>poll(true);$('imp').onclick=()=>$('file').click();
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!await swReady)return done('Offline storage is unavailable in this browser.');
+  try{await saveMap(new Response(f,{headers:{'Content-Type':f.type||'image/jpeg'}}),{own:true});done('Your image is saved.')}catch{done('That file did not open as an image. PDFs will not work; use a picture.')}sheet()};
+
+addEventListener('resize',resize);resize();button();notes();
+swReady.then(async ok=>{if(ok)try{showMap(await loadImg(alias('current')))}catch{}notes();poll(false)});
+addEventListener('online',()=>poll(false));setInterval(()=>poll(false),30*60e3);
+</script></body></html>
